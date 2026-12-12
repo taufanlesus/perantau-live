@@ -39,7 +39,7 @@ import java.util.Locale;
 
 public class MainActivity extends Activity {
 
-    private static final String HOME_URL = "https://live.perantau.org";
+    private static final String HOME_URL = BuildConfig.HOME_URL;
     private static final int REQ_PERM = 1;
     private static final int REQ_FILE = 2;
     private static final String CHANNEL_ID = "perantau_live";
