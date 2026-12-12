@@ -2,16 +2,29 @@ plugins {
     id 'com.android.application' version '8.5.2'
 }
 
+def appUrl  = project.findProperty('appUrl')  ?: 'https://live.perantau.org'
+def appName = project.findProperty('appName') ?: 'Perantau Live'
+def appId   = project.findProperty('appId')   ?: 'org.perantau.live'
+def appIcon = project.findProperty('appIcon') ?: '@android:drawable/sym_def_app_icon'
+def appHost = new URI(appUrl).host
+
 android {
     namespace 'org.perantau.live'
     compileSdk 34
 
+    buildFeatures {
+        buildConfig true
+    }
+
     defaultConfig {
-        applicationId 'org.perantau.live'
+        applicationId appId
         minSdk 24
         targetSdk 34
         versionCode 1
         versionName '1.0'
+        buildConfigField 'String', 'HOME_URL', "\"${appUrl}\""
+        resValue 'string', 'app_name', appName
+        manifestPlaceholders = [appHost: appHost, appIcon: appIcon]
     }
 
     buildTypes {
