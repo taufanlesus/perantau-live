@@ -3,10 +3,32 @@ name: Build APK
 on:
   push:
   workflow_dispatch:
+    inputs:
+      app_url:
+        description: 'Link web (contoh https://live.perantau.org)'
+        required: true
+        default: 'https://live.perantau.org'
+      app_name:
+        description: 'Nama aplikasi'
+        required: true
+        default: 'Perantau Live'
+      app_id:
+        description: 'ID aplikasi, harus BEDA tiap aplikasi (huruf kecil, contoh org.perantau.app2)'
+        required: true
+        default: 'org.perantau.live'
+      icon:
+        description: 'Logo: nama file gambar di repo (contoh logo1.png) atau link gambar. Kosongkan = ikon standar'
+        required: false
+        default: ''
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      APP_URL: ${{ inputs.app_url || 'https://live.perantau.org' }}
+      APP_NAME: ${{ inputs.app_name || 'Perantau Live' }}
+      APP_ID: ${{ inputs.app_id || 'org.perantau.live' }}
+      ICON: ${{ inputs.icon }}
     steps:
       - uses: actions/checkout@v4
 
@@ -19,10 +41,30 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Siapkan logo
+        run: |
+          if [ -n "$ICON" ]; then
+            if [[ "$ICON" == http* ]]; then
+              curl -fsSL "$ICON" -o /tmp/icon_src
+            else
+              cp "$ICON" /tmp/icon_src
+            fi
+            command -v convert || (sudo apt-get update && sudo apt-get install -y imagemagick)
+            mkdir -p src/main/res/drawable-nodpi
+            convert "/tmp/icon_src[0]" -resize 512x512 -background none -gravity center -extent 512x512 src/main/res/drawable-nodpi/ic_launcher.png
+            echo "ICON_RES=@drawable/ic_launcher" >> "$GITHUB_ENV"
+          fi
+
       - name: Build APK
-        run: gradle assembleRelease --no-daemon
+        run: |
+          gradle assembleRelease --no-daemon \
+            -PappUrl="$APP_URL" \
+            -PappName="$APP_NAME" \
+            -PappId="$APP_ID" \
+            -PappIcon="$ICON_RES"
+          cp build/outputs/apk/release/*.apk "$APP_ID.apk"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: PerantauLive-apk
-          path: build/outputs/apk/release/*.apk
+          name: ${{ env.APP_ID }}
+          path: ${{ env.APP_ID }}.apk
