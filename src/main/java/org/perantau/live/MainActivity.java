@@ -2,17 +2,26 @@ package org.perantau.live;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.view.View;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.GeolocationPermissions;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -26,12 +35,14 @@ import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 public class MainActivity extends Activity {
 
     private static final String HOME_URL = "https://live.perantau.org";
     private static final int REQ_PERM = 1;
     private static final int REQ_FILE = 2;
+    private static final String CHANNEL_ID = "perantau_live";
 
     private WebView web;
     private ProgressBar bar;
@@ -46,10 +57,64 @@ public class MainActivity extends Activity {
     private View fullView;
     private WebChromeClient.CustomViewCallback fullCb;
 
+    private TextToSpeech tts;
+    private boolean ttsReady = false;
+    private int notifId = 1;
+
+    // Menghubungkan speechSynthesis & Notification di web ke Android
+    private static final String BRIDGE_JS =
+        "(function(){" +
+        "if(window.__perantauBridge)return;window.__perantauBridge=true;" +
+        "var A=window.AndroidBridge;if(!A)return;" +
+        "var q={},n=0;" +
+        "function U(t){this.text=t||'';this.lang='';this.rate=1;this.pitch=1;this.volume=1;this.voice=null;" +
+        "this.onstart=null;this.onend=null;this.onerror=null;this._l={};}" +
+        "U.prototype.addEventListener=function(e,f){(this._l[e]=this._l[e]||[]).push(f);};" +
+        "U.prototype.removeEventListener=function(e,f){var a=this._l[e]||[];var i=a.indexOf(f);if(i>=0)a.splice(i,1);};" +
+        "function fire(u,e){var ev={type:e,utterance:u,target:u,charIndex:0,elapsedTime:0};" +
+        "try{if(u['on'+e])u['on'+e](ev);}catch(x){}" +
+        "(u._l[e]||[]).forEach(function(f){try{f(ev);}catch(x){}});}" +
+        "var S={speaking:false,pending:false,paused:false,onvoiceschanged:null," +
+        "speak:function(u){var id='u'+(++n);q[id]=u;S.speaking=true;" +
+        "A.speak(String(u.text||''),String(u.lang||(u.voice&&u.voice.lang)||''),Number(u.rate)||1,Number(u.pitch)||1,id);}," +
+        "cancel:function(){A.stop();q={};S.speaking=false;}," +
+        "pause:function(){},resume:function(){}," +
+        "getVoices:function(){return [{name:'Android TTS',lang:'id-ID','default':true,localService:true,voiceURI:'android'}];}," +
+        "addEventListener:function(){},removeEventListener:function(){}};" +
+        "window.__ttsEvent=function(id,e){var u=q[id];if(!u)return;" +
+        "if(e==='start'){fire(u,'start');}" +
+        "else{delete q[id];if(Object.keys(q).length===0)S.speaking=false;fire(u,e==='error'?'error':'end');}};" +
+        "try{Object.defineProperty(window,'speechSynthesis',{value:S,configurable:true,writable:true});}catch(e){window.speechSynthesis=S;}" +
+        "window.SpeechSynthesisUtterance=U;" +
+        "function N(title,o){o=o||{};A.notify(String(title||''),String(o.body||''));" +
+        "this.title=title;this.body=o.body||'';this.close=function(){};" +
+        "var self=this;setTimeout(function(){if(self.onshow)self.onshow();},0);}" +
+        "N.permission='granted';" +
+        "N.requestPermission=function(cb){if(cb)cb('granted');return Promise.resolve('granted');};" +
+        "try{Object.defineProperty(window,'Notification',{value:N,configurable:true,writable:true});}catch(e){window.Notification=N;}" +
+        "})();";
+
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
+
+        createNotificationChannel();
+        tts = new TextToSpeech(this, status -> {
+            if (status == TextToSpeech.SUCCESS) {
+                ttsReady = true;
+                int r = tts.setLanguage(new Locale("id", "ID"));
+                if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    tts.setLanguage(Locale.getDefault());
+                }
+            }
+        });
+        tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+            @Override public void onStart(String id) { sendTtsEvent(id, "start"); }
+            @Override public void onDone(String id) { sendTtsEvent(id, "end"); }
+            @Override public void onError(String id) { sendTtsEvent(id, "error"); }
+        });
 
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.WHITE);
@@ -74,6 +139,8 @@ public class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
 
+        web.addJavascriptInterface(new Bridge(), "AndroidBridge");
+
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
@@ -81,7 +148,18 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onPageStarted(WebView v, String url, android.graphics.Bitmap icon) {
+                v.evaluateJavascript(BRIDGE_JS, null);
+            }
+
+            @Override
+            public void onPageCommitVisible(WebView v, String url) {
+                v.evaluateJavascript(BRIDGE_JS, null);
+            }
+
+            @Override
             public void onPageFinished(WebView v, String url) {
+                v.evaluateJavascript(BRIDGE_JS, null);
                 CookieManager.getInstance().flush();
             }
         });
@@ -110,6 +188,7 @@ public class MainActivity extends Activity {
             public void onProgressChanged(WebView v, int p) {
                 bar.setProgress(p);
                 bar.setVisibility(p < 100 ? View.VISIBLE : View.GONE);
+                if (p > 10) v.evaluateJavascript(BRIDGE_JS, null);
             }
 
             @Override
@@ -150,8 +229,70 @@ public class MainActivity extends Activity {
             startUrl = data.toString();
         }
 
-        // Minta semua izin dulu, lalu buka halaman
         requestPermissions(allPermissions(), REQ_PERM);
+    }
+
+    /** Dipanggil dari JavaScript situs. */
+    private class Bridge {
+        @JavascriptInterface
+        public void speak(String text, String lang, float rate, float pitch, String id) {
+            if (tts == null || !ttsReady) { sendTtsEvent(id, "error"); return; }
+            if (lang != null && !lang.isEmpty()) {
+                int r = tts.setLanguage(Locale.forLanguageTag(lang));
+                if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    tts.setLanguage(new Locale("id", "ID"));
+                }
+            }
+            tts.setSpeechRate(rate);
+            tts.setPitch(pitch);
+            Bundle b = new Bundle();
+            b.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
+            int res = tts.speak(text, TextToSpeech.QUEUE_ADD, b, id);
+            if (res == TextToSpeech.ERROR) sendTtsEvent(id, "error");
+        }
+
+        @JavascriptInterface
+        public void stop() {
+            if (tts != null) tts.stop();
+        }
+
+        @JavascriptInterface
+        public void notify(String title, String body) {
+            showNotification(title, body);
+        }
+    }
+
+    private void sendTtsEvent(String id, String type) {
+        if (id == null || web == null) return;
+        web.post(() -> web.evaluateJavascript(
+                "window.__ttsEvent&&window.__ttsEvent('" + id + "','" + type + "')", null));
+    }
+
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "Perantau Live",
+                    NotificationManager.IMPORTANCE_HIGH);
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            nm.createNotificationChannel(ch);
+        }
+    }
+
+    private void showNotification(String title, String body) {
+        Intent open = new Intent(this, MainActivity.class);
+        open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent pi = PendingIntent.getActivity(this, 0, open,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Notification.Builder b = Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(this, CHANNEL_ID)
+                : new Notification.Builder(this);
+        b.setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(new Notification.BigTextStyle().bigText(body))
+                .setAutoCancel(true)
+                .setContentIntent(pi);
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        nm.notify(notifId++, b.build());
     }
 
     private String[] allPermissions() {
@@ -309,7 +450,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (tts != null) tts.shutdown();
         web.destroy();
         super.onDestroy();
     }
-                                           }
+                    }
